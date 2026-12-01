@@ -133,8 +133,10 @@ def plot(experiment, spec):
         .properties(width=600, height=400)
         .configure(
             font="serif",
-            axis=alt.AxisConfig(labelFontSize=13, titleFontSize=14, grid=False),
-            legend=alt.LegendConfig(labelFontSize=13, titleFontSize=14),
+            axis=alt.AxisConfig(labelFontSize=16, titleFontSize=17, grid=False),
+            legend=alt.LegendConfig(
+                labelFontSize=16, titleFontSize=17, labelLimit=0, titleLimit=0
+            ),
             view=alt.ViewConfig(strokeOpacity=0),
         )
     )
