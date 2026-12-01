@@ -67,7 +67,7 @@ def calculate_x_values(con, max_dims):
     query = x_values_query.format(start_table=start_table)
 
     con.execute(f"INSERT INTO Lift_Dimension1(id, x1) {query}")
-    con.sql("SELECT * FROM Lift_Dimension1 ORDER BY x1")
+    con.execute("SELECT * FROM Lift_Dimension1 ORDER BY x1").fetchall()
 
 def lift_n(n, max_dimension):
     eval_expr = f"(p.a0 / -p.a{n})"
@@ -295,7 +295,7 @@ def solve_constraints(con, constraints):
     create_cad(con, constraints)
     satisfiable = con.execute(
         "SELECT EXISTS(SELECT 1 FROM Result WHERE truth_value)"
-    ).fetchone()[0]
+    ).fetchall()[0][0]
     return "sat" if satisfiable else "unsat"
 
 
