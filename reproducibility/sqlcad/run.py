@@ -23,6 +23,8 @@ from variants import (  # noqa: E402
 
 OUTPUT_DIR = HERE / "timings"
 
+DISABLE_ALL_OPTIMIZERS = {"enable_optimizer": False}
+
 DENSE_VARIANT = column_intermediate
 DIMENSION_VARIANTS = [
     basic_recursive,
@@ -78,8 +80,25 @@ def run_dense(con):
         )
 
 
+def run_dense_without_optimizers(con):
+    scenario = "dense_constraints"
+    generate = experiments.DENSE_GENERATORS[scenario]
+
+    def solve(n):
+        return DENSE_VARIANT.solve_constraints(con, generate(n))
+
+    perf.measure(
+        f"{scenario}_no_optimizers",
+        timed(con, solve),
+        output_dir=OUTPUT_DIR,
+        sizes=experiments.sizes(scenario, DENSE_VARIANT.NAME),
+        repetitions=experiments.REPETITIONS,
+    )
+
+
 def run_dimensions(con):
     for variant in DIMENSION_VARIANTS:
+
         def solve(k, variant=variant):
             return variant.solve(con, k)
 
@@ -97,17 +116,21 @@ def main():
     parser.add_argument(
         "groups",
         nargs="*",
-        choices=["dense", "dimensions"],
+        choices=["dense", "dimensions", "dense_no_optimizers"],
         help="Experiment groups to run (default: all).",
     )
     args = parser.parse_args()
-    groups = args.groups or ["dense", "dimensions"]
+    groups = args.groups or ["dense", "dimensions", "dense_no_optimizers"]
 
-    with db.connect(":memory:") as con:
-        if "dense" in groups:
+    if "dense" in groups:
+        with db.connect(":memory:") as con:
             run_dense(con)
-        if "dimensions" in groups:
+    if "dimensions" in groups:
+        with db.connect(":memory:") as con:
             run_dimensions(con)
+    if "dense_no_optimizers" in groups:
+        with db.connect(":memory:", config=DISABLE_ALL_OPTIMIZERS) as con:
+            run_dense_without_optimizers(con)
 
 
 if __name__ == "__main__":
