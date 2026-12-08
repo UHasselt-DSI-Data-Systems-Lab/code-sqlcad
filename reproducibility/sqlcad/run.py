@@ -35,12 +35,12 @@ DIMENSION_VARIANTS = [
 ]
 
 ABLATION_DENSE_SIZES = [20, 40, 60, 80, 100]
-ABLATION_DIMENSION_SIZES = [3, 4, 5, 6]
 ABLATION_REPETITIONS = 5
 
 QUICK_DENSE_SIZES = [20, 40]
-QUICK_DIMENSION_SIZES = [3, 4]
 QUICK_REPETITIONS = 1
+
+ABLATION_SCENARIO = "dense_constraints"
 
 
 DIMENSION_VARIANTS_BY_NAME = {
@@ -120,13 +120,6 @@ def dense_solver(scenario, indexes):
     return make_solve
 
 
-def dimension_solver(indexes):
-    def make_solve(con):
-        return lambda x: DENSE_VARIANT.solve(con, x, indexes=indexes)
-
-    return make_solve
-
-
 def connection_factory(disabled_optimizers=None):
     if disabled_optimizers is None:
         return lambda: db.connect(":memory:")
@@ -135,82 +128,48 @@ def connection_factory(disabled_optimizers=None):
     )
 
 
-def run_index_ablation(dense_sizes, dimension_sizes, repetitions):
-    for scenario in experiments.DENSE_GENERATORS:
-        path = ablation.measure(
-            "indexes",
-            scenario,
-            configs=[
-                ("no_index", connection_factory(), dense_solver(scenario, False)),
-                ("indexed", connection_factory(), dense_solver(scenario, True)),
-            ],
-            sizes=dense_sizes,
-            repetitions=repetitions,
-            output_dir=OUTPUT_DIR,
-        )
-        ablation.summarize(path)
-
+def run_index_ablation(dense_sizes, repetitions):
     path = ablation.measure(
         "indexes",
-        "dimensions",
+        ABLATION_SCENARIO,
         configs=[
-            ("no_index", connection_factory(), dimension_solver(False)),
-            ("indexed", connection_factory(), dimension_solver(True)),
+            (
+                "no_index",
+                connection_factory(),
+                dense_solver(ABLATION_SCENARIO, False),
+            ),
+            (
+                "indexed",
+                connection_factory(),
+                dense_solver(ABLATION_SCENARIO, True),
+            ),
         ],
-        sizes=dimension_sizes,
+        sizes=dense_sizes,
         repetitions=repetitions,
         output_dir=OUTPUT_DIR,
     )
     ablation.summarize(path)
 
 
-def run_optimizer_ablation(dense_sizes, dimension_sizes, repetitions):
+def run_optimizer_ablation(dense_sizes, repetitions):
     all_off = ablation.all_optimizers()
-
-    for scenario in experiments.DENSE_GENERATORS:
-        path = ablation.measure(
-            "optimizers",
-            scenario,
-            configs=[
-                (
-                    "optimizer_on",
-                    connection_factory(),
-                    dense_solver(scenario, False),
-                ),
-                (
-                    "optimizer_off",
-                    connection_factory(all_off),
-                    dense_solver(scenario, False),
-                ),
-                (
-                    "unused_columns_off",
-                    connection_factory("unused_columns"),
-                    dense_solver(scenario, False),
-                ),
-            ],
-            sizes=dense_sizes,
-            repetitions=repetitions,
-            output_dir=OUTPUT_DIR,
-        )
-        ablation.summarize(path)
 
     path = ablation.measure(
         "optimizers",
-        "dimensions",
+        ABLATION_SCENARIO,
         configs=[
-            ("optimizer_on", connection_factory(), dimension_solver(False)),
+            (
+                "optimizer_on",
+                connection_factory(),
+                dense_solver(ABLATION_SCENARIO, False),
+            ),
             (
                 "optimizer_off",
                 connection_factory(all_off),
-                dimension_solver(False),
-            ),
-            (
-                "unused_columns_off",
-                connection_factory("unused_columns"),
-                dimension_solver(False),
+                dense_solver(ABLATION_SCENARIO, False),
             ),
         ],
-        sizes=dimension_sizes,
+        sizes=dense_sizes,
         repetitions=repetitions,
         output_dir=OUTPUT_DIR,
     )
@@ -245,9 +204,6 @@ def main():
     groups = args.groups or ["dense", "dimensions", "indexes", "optimizers"]
 
     dense_sizes = QUICK_DENSE_SIZES if args.quick else ABLATION_DENSE_SIZES
-    dimension_sizes = (
-        QUICK_DIMENSION_SIZES if args.quick else ABLATION_DIMENSION_SIZES
-    )
     repetitions = QUICK_REPETITIONS if args.quick else ABLATION_REPETITIONS
 
     if "dense" in groups:
@@ -257,9 +213,9 @@ def main():
         for variant in DIMENSION_VARIANTS:
             run_isolated("dimensions", variant.NAME)
     if "indexes" in groups:
-        run_index_ablation(dense_sizes, dimension_sizes, repetitions)
+        run_index_ablation(dense_sizes, repetitions)
     if "optimizers" in groups:
-        run_optimizer_ablation(dense_sizes, dimension_sizes, repetitions)
+        run_optimizer_ablation(dense_sizes, repetitions)
 
 
 if __name__ == "__main__":
