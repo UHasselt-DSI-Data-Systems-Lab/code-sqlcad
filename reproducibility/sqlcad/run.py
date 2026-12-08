@@ -3,6 +3,7 @@
 """Run the SQLCAD benchmarks and database-feature ablations."""
 
 import argparse
+import subprocess
 import sys
 from pathlib import Path
 
@@ -42,34 +43,70 @@ QUICK_DIMENSION_SIZES = [3, 4]
 QUICK_REPETITIONS = 1
 
 
-def run_dense(con):
-    for scenario, generate in experiments.DENSE_GENERATORS.items():
-
-        def solve(n, generate=generate):
-            return DENSE_VARIANT.solve_constraints(con, generate(n))
-
-        perf.measure(
-            scenario,
-            ablation.timed(con, solve),
-            output_dir=OUTPUT_DIR,
-            sizes=experiments.sizes(scenario, DENSE_VARIANT.NAME),
-            repetitions=experiments.REPETITIONS,
-        )
+DIMENSION_VARIANTS_BY_NAME = {
+    variant.NAME: variant for variant in DIMENSION_VARIANTS
+}
 
 
-def run_dimensions(con):
-    for variant in DIMENSION_VARIANTS:
+def run_dense_scenario(con, scenario):
+    generate = experiments.DENSE_GENERATORS[scenario]
 
-        def solve(k, variant=variant):
-            return variant.solve(con, k)
+    def solve(n):
+        return DENSE_VARIANT.solve_constraints(con, generate(n))
 
-        perf.measure(
-            variant.NAME,
-            ablation.timed(con, solve),
-            output_dir=OUTPUT_DIR,
-            sizes=experiments.sizes("dimensions", variant.NAME),
-            repetitions=experiments.REPETITIONS,
-        )
+    perf.measure(
+        scenario,
+        ablation.timed(con, solve),
+        output_dir=OUTPUT_DIR,
+        sizes=experiments.sizes(scenario, DENSE_VARIANT.NAME),
+        repetitions=experiments.REPETITIONS,
+    )
+
+
+def run_dimension_variant(con, variant):
+    def solve(k):
+        return variant.solve(con, k)
+
+    perf.measure(
+        variant.NAME,
+        ablation.timed(con, solve),
+        output_dir=OUTPUT_DIR,
+        sizes=experiments.sizes("dimensions", variant.NAME),
+        repetitions=experiments.REPETITIONS,
+    )
+
+
+def run_isolated(group, target):
+    """Run one experiment in a child process so a hard crash cannot abort the rest."""
+    command = [
+        sys.executable,
+        str(Path(__file__).resolve()),
+        "--worker",
+        group,
+        target,
+    ]
+    print(f"{group}/{target}: starting in subprocess")
+    completed = subprocess.run(command)
+    if completed.returncode == 0:
+        return
+    if completed.returncode < 0:
+        reason = f"signal {-completed.returncode}"
+    else:
+        reason = f"exit code {completed.returncode}"
+    print(
+        f"{group}/{target}: stopped ({reason}); continuing with next experiment",
+        file=sys.stderr,
+    )
+
+
+def run_worker(group, target):
+    with db.connect(":memory:") as con:
+        if group == "dense":
+            run_dense_scenario(con, target)
+        elif group == "dimensions":
+            run_dimension_variant(con, DIMENSION_VARIANTS_BY_NAME[target])
+        else:
+            raise SystemExit(f"unknown worker group: {group}")
 
 
 def dense_solver(scenario, indexes):
@@ -193,7 +230,18 @@ def main():
         action="store_true",
         help="Use small sizes and a single repetition for the ablations.",
     )
+    parser.add_argument(
+        "--worker",
+        nargs=2,
+        metavar=("GROUP", "TARGET"),
+        help=argparse.SUPPRESS,
+    )
     args = parser.parse_args()
+
+    if args.worker is not None:
+        run_worker(*args.worker)
+        return
+
     groups = args.groups or ["dense", "dimensions", "indexes", "optimizers"]
 
     dense_sizes = QUICK_DENSE_SIZES if args.quick else ABLATION_DENSE_SIZES
@@ -203,11 +251,11 @@ def main():
     repetitions = QUICK_REPETITIONS if args.quick else ABLATION_REPETITIONS
 
     if "dense" in groups:
-        with db.connect(":memory:") as con:
-            run_dense(con)
+        for scenario in experiments.DENSE_GENERATORS:
+            run_isolated("dense", scenario)
     if "dimensions" in groups:
-        with db.connect(":memory:") as con:
-            run_dimensions(con)
+        for variant in DIMENSION_VARIANTS:
+            run_isolated("dimensions", variant.NAME)
     if "indexes" in groups:
         run_index_ablation(dense_sizes, dimension_sizes, repetitions)
     if "optimizers" in groups:
