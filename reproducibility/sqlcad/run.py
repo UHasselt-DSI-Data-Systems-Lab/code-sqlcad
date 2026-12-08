@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 
+"""Run the SQLCAD benchmarks and database-feature ablations."""
+
 import argparse
+import subprocess
 import sys
-import threading
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -12,6 +14,7 @@ sys.path.insert(0, str(HERE))
 
 import duckdb as db  # noqa: E402
 
+import ablation  # noqa: E402
 import experiments  # noqa: E402
 import perf  # noqa: E402
 from variants import (  # noqa: E402
@@ -31,65 +34,146 @@ DIMENSION_VARIANTS = [
     column_intermediate,
 ]
 
-SQLCAD_TIMEOUT = 300
+ABLATION_DENSE_SIZES = [20, 40, 60, 80, 100]
+ABLATION_REPETITIONS = 5
+
+QUICK_DENSE_SIZES = [20, 40]
+QUICK_REPETITIONS = 1
+
+ABLATION_SCENARIO = "dense_constraints"
 
 
-class QueryTimeout(Exception):
-    """Raised when a solve exceeds its wall-clock budget."""
+DIMENSION_VARIANTS_BY_NAME = {
+    variant.NAME: variant for variant in DIMENSION_VARIANTS
+}
 
 
-def timed(con, solve):
-    """Wrap ``solve`` so each call is cancelled after SQLCAD_TIMEOUT seconds."""
-    def run(n):
-        stop = threading.Event()
+def run_dense_scenario(con, scenario):
+    generate = experiments.DENSE_GENERATORS[scenario]
 
-        def watch():
-            if stop.wait(SQLCAD_TIMEOUT):
-                return
-            while not stop.is_set():
-                con.interrupt()
-                stop.wait(0.5)
+    def solve(n):
+        return DENSE_VARIANT.solve_constraints(con, generate(n))
 
-        watcher = threading.Thread(target=watch, daemon=True)
-        watcher.start()
-        try:
-            return solve(n)
-        except db.InterruptException as exc:
-            raise QueryTimeout(
-                f"solve exceeded {SQLCAD_TIMEOUT}s and was interrupted"
-            ) from exc
-        finally:
-            stop.set()
-
-    return run
+    perf.measure(
+        scenario,
+        ablation.timed(con, solve),
+        output_dir=OUTPUT_DIR,
+        sizes=experiments.sizes(scenario, DENSE_VARIANT.NAME),
+        repetitions=experiments.REPETITIONS,
+    )
 
 
-def run_dense(con):
-    for scenario, generate in experiments.DENSE_GENERATORS.items():
-        def solve(n, generate=generate):
-            return DENSE_VARIANT.solve_constraints(con, generate(n))
+def run_dimension_variant(con, variant):
+    def solve(k):
+        return variant.solve(con, k)
 
-        perf.measure(
-            scenario,
-            timed(con, solve),
-            output_dir=OUTPUT_DIR,
-            sizes=experiments.sizes(scenario, DENSE_VARIANT.NAME),
-            repetitions=experiments.REPETITIONS,
+    perf.measure(
+        variant.NAME,
+        ablation.timed(con, solve),
+        output_dir=OUTPUT_DIR,
+        sizes=experiments.sizes("dimensions", variant.NAME),
+        repetitions=experiments.REPETITIONS,
+    )
+
+
+def run_isolated(group, target):
+    """Run one experiment in a child process so a hard crash cannot abort the rest."""
+    command = [
+        sys.executable,
+        str(Path(__file__).resolve()),
+        "--worker",
+        group,
+        target,
+    ]
+    print(f"{group}/{target}: starting in subprocess")
+    completed = subprocess.run(command)
+    if completed.returncode == 0:
+        return
+    if completed.returncode < 0:
+        reason = f"signal {-completed.returncode}"
+    else:
+        reason = f"exit code {completed.returncode}"
+    print(
+        f"{group}/{target}: stopped ({reason}); continuing with next experiment",
+        file=sys.stderr,
+    )
+
+
+def run_worker(group, target):
+    with db.connect(":memory:") as con:
+        if group == "dense":
+            run_dense_scenario(con, target)
+        elif group == "dimensions":
+            run_dimension_variant(con, DIMENSION_VARIANTS_BY_NAME[target])
+        else:
+            raise SystemExit(f"unknown worker group: {group}")
+
+
+def dense_solver(scenario, indexes):
+    generate = experiments.DENSE_GENERATORS[scenario]
+
+    def make_solve(con):
+        return lambda x: DENSE_VARIANT.solve_constraints(
+            con, generate(x), indexes=indexes
         )
 
+    return make_solve
 
-def run_dimensions(con):
-    for variant in DIMENSION_VARIANTS:
-        def solve(k, variant=variant):
-            return variant.solve(con, k)
 
-        perf.measure(
-            variant.NAME,
-            timed(con, solve),
-            output_dir=OUTPUT_DIR,
-            sizes=experiments.sizes("dimensions", variant.NAME),
-            repetitions=experiments.REPETITIONS,
-        )
+def connection_factory(disabled_optimizers=None):
+    if disabled_optimizers is None:
+        return lambda: db.connect(":memory:")
+    return lambda: db.connect(
+        ":memory:", config={"disabled_optimizers": disabled_optimizers}
+    )
+
+
+def run_index_ablation(dense_sizes, repetitions):
+    path = ablation.measure(
+        "indexes",
+        ABLATION_SCENARIO,
+        configs=[
+            (
+                "no_index",
+                connection_factory(),
+                dense_solver(ABLATION_SCENARIO, False),
+            ),
+            (
+                "indexed",
+                connection_factory(),
+                dense_solver(ABLATION_SCENARIO, True),
+            ),
+        ],
+        sizes=dense_sizes,
+        repetitions=repetitions,
+        output_dir=OUTPUT_DIR,
+    )
+    ablation.summarize(path)
+
+
+def run_optimizer_ablation(dense_sizes, repetitions):
+    all_off = ablation.all_optimizers()
+
+    path = ablation.measure(
+        "optimizers",
+        ABLATION_SCENARIO,
+        configs=[
+            (
+                "optimizer_on",
+                connection_factory(),
+                dense_solver(ABLATION_SCENARIO, False),
+            ),
+            (
+                "optimizer_off",
+                connection_factory(all_off),
+                dense_solver(ABLATION_SCENARIO, False),
+            ),
+        ],
+        sizes=dense_sizes,
+        repetitions=repetitions,
+        output_dir=OUTPUT_DIR,
+    )
+    ablation.summarize(path)
 
 
 def main():
@@ -97,17 +181,41 @@ def main():
     parser.add_argument(
         "groups",
         nargs="*",
-        choices=["dense", "dimensions"],
+        choices=["dense", "dimensions", "indexes", "optimizers"],
         help="Experiment groups to run (default: all).",
     )
+    parser.add_argument(
+        "--quick",
+        action="store_true",
+        help="Use small sizes and a single repetition for the ablations.",
+    )
+    parser.add_argument(
+        "--worker",
+        nargs=2,
+        metavar=("GROUP", "TARGET"),
+        help=argparse.SUPPRESS,
+    )
     args = parser.parse_args()
-    groups = args.groups or ["dense", "dimensions"]
 
-    with db.connect(":memory:") as con:
-        if "dense" in groups:
-            run_dense(con)
-        if "dimensions" in groups:
-            run_dimensions(con)
+    if args.worker is not None:
+        run_worker(*args.worker)
+        return
+
+    groups = args.groups or ["dense", "dimensions", "indexes", "optimizers"]
+
+    dense_sizes = QUICK_DENSE_SIZES if args.quick else ABLATION_DENSE_SIZES
+    repetitions = QUICK_REPETITIONS if args.quick else ABLATION_REPETITIONS
+
+    if "dense" in groups:
+        for scenario in experiments.DENSE_GENERATORS:
+            run_isolated("dense", scenario)
+    if "dimensions" in groups:
+        for variant in DIMENSION_VARIANTS:
+            run_isolated("dimensions", variant.NAME)
+    if "indexes" in groups:
+        run_index_ablation(dense_sizes, repetitions)
+    if "optimizers" in groups:
+        run_optimizer_ablation(dense_sizes, repetitions)
 
 
 if __name__ == "__main__":

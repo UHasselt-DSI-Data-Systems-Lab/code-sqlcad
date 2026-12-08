@@ -78,7 +78,10 @@ EXPERIMENTS = {
     "dimensions": {"sizes": DIMENSION_SIZES},
 }
 
-SIZE_OVERRIDES = {}
+SIZE_OVERRIDES = {
+    # The row-based non-recursive query exhausts memory at k=9.
+    ("dimensions", "basic_nonrecursive"): list(range(3, 9)),
+}
 
 
 def sizes(scenario, variant):
