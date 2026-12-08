@@ -241,7 +241,38 @@ def massage_constraints(constraints):
 
     return result
 
-def create_cad(con, constraints):
+INDEXED_COLUMNS = {
+    "LinearConstraint": ["description", "constraint_dimension"],
+    "Result": ["cell_id"],
+}
+
+
+def create_indexes(con):
+    """Create ART indexes on the columns used by the CAD join predicates.
+
+    DuckDB only uses ART indexes for point lookups and constraint enforcement,
+    so this is the "indexes on" configuration of the ablation. ``LinearConstraint.id``
+    is omitted because it already has a primary-key index.
+    """
+    for (table,) in con.execute("SHOW TABLES").fetchall():
+        if table.startswith("Projection_Dimension"):
+            columns = ["id", "constraint_dimension"]
+        elif table.startswith("Lift_Dimension"):
+            columns = ["id", "base_cell"]
+        else:
+            columns = INDEXED_COLUMNS.get(table, [])
+
+        existing = {
+            row[0] for row in con.execute(f"DESCRIBE {table}").fetchall()
+        }
+        for column in columns:
+            if column in existing:
+                con.execute(
+                    f'CREATE INDEX idx_{table}_{column} ON {table}("{column}")'
+                )
+
+
+def create_cad(con, constraints, indexes=False):
     massaged_constraints = massage_constraints(constraints)
     input_dimensions = len(massaged_constraints[0]) - 3
 
@@ -251,6 +282,8 @@ def create_cad(con, constraints):
     input_dimensions -= 1
 
     generate_db_for_constraints(con, massaged_constraints)
+    if indexes:
+        create_indexes(con)
     projection_phase(con, input_dimensions)
     calculate_x_values(con,input_dimensions + 1)
     lift_phase(con, input_dimensions)
@@ -290,16 +323,20 @@ def generate_constraints_for_dimensions(dimensions):
     return constraints
 
 
-def solve_constraints(con, constraints):
+def solve_constraints(con, constraints, indexes=False):
     """Build the CAD for ``constraints`` and report whether it is satisfiable."""
-    create_cad(con, constraints)
+    create_cad(con, constraints, indexes=indexes)
     satisfiable = con.execute(
         "SELECT EXISTS(SELECT 1 FROM Result WHERE truth_value)"
     ).fetchall()[0][0]
     return "sat" if satisfiable else "unsat"
 
 
-def solve(con, dimensions):
+def solve(con, dimensions, indexes=False):
     """Decide the ReLU instance with ``dimensions`` CAD dimensions (see experiments.py)."""
     num_inputs = dimensions - 1
-    return solve_constraints(con, generate_constraints_for_dimensions(num_inputs))
+    return solve_constraints(
+        con,
+        generate_constraints_for_dimensions(num_inputs),
+        indexes=indexes,
+    )
